@@ -1,0 +1,33 @@
+{
+  "name": "agente-ingenieria-wa",
+  "version": "2.0.0",
+  "description": "Agente de ingeniería multidominio para WhatsApp — LangGraph.js + Gemini + BigQuery",
+  "main": "src/app.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start":   "node src/app.js",
+    "dev":     "nodemon src/app.js",
+    "test":    "node --experimental-vm-modules node_modules/.bin/jest --testPathPattern=tests/",
+    "lint":    "eslint src/**/*.js"
+  },
+  "dependencies": {
+    "@google-cloud/bigquery":    "^7.9.1",
+    "@google-cloud/storage":     "^7.12.1",
+    "@google/genai":             "^1.0.0",
+    "@langchain/langgraph":      "^0.2.34",
+    "@whiskeysockets/baileys":   "^6.7.9",
+    "express":                   "^4.19.2",
+    "pino":                      "^9.4.0",
+    "qrcode-terminal":           "^0.12.0"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.4",
+    "jest":    "^29.7.0",
+    "eslint":  "^9.9.0"
+  },
+  "keywords": ["whatsapp", "langgraph", "gemini", "hvac", "engineering", "gcp"],
+  "license": "UNLICENSED",
+  "private": true
+}
