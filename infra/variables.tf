@@ -1,6 +1,10 @@
-# ─────────────────────────────────────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════════
 # infra/variables.tf
-# ─────────────────────────────────────────────────────────────────────────────
+#
+# Solo variables de infraestructura.
+# Los secretos (GEMINI_API_KEY, WA_PHONE_NUMBER_ID) NO son variables de Terraform
+# — viven en GitHub Secrets y el pipeline los inyecta en cada deploy.
+# ═══════════════════════════════════════════════════════════════════════════════
 
 variable "project_id" {
   description = "Google Cloud Project ID"
@@ -20,25 +24,30 @@ variable "service_name" {
 }
 
 variable "container_image" {
-  description = "URI de la imagen Docker (se sobreescribe en el pipeline CI/CD)"
+  description = <<-EOT
+    URI de la imagen Docker para el primer terraform apply.
+    Después de esto, el pipeline de CI/CD actualiza la imagen en cada commit.
+    Puedes usar cualquier imagen válida como placeholder inicial:
+    Ejemplo: "us-docker.pkg.dev/cloudrun/container/hello"
+  EOT
   type        = string
-  # Ejemplo: us-central1-docker.pkg.dev/<project>/agente-ingenieria/app:latest
+  default     = "us-docker.pkg.dev/cloudrun/container/hello"
 }
 
 variable "bq_dataset" {
-  description = "Dataset de BigQuery que contiene el catálogo de suministros"
+  description = "Dataset de BigQuery con el catálogo de suministros"
   type        = string
   default     = "suministros"
 }
 
 variable "max_instances" {
-  description = "Máximo de instancias Cloud Run (limita costos)"
+  description = "Máximo de instancias Cloud Run"
   type        = number
   default     = 3
 }
 
 variable "cpu" {
-  description = "CPU asignada por instancia"
+  description = "CPU por instancia"
   type        = string
   default     = "1"
 }

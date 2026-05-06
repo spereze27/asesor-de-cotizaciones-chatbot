@@ -1,0 +1,8 @@
+node_modules/
+.env
+baileys_auth_local/
+/tmp/
+*.log
+.DS_Store
+dist/
+coverage/

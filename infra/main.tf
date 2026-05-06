@@ -1,14 +1,25 @@
-# ─────────────────────────────────────────────────────────────────────────────
+# ═══════════════════════════════════════════════════════════════════════════════
 # infra/main.tf
-# Infraestructura del Agente de Ingeniería en Google Cloud Platform
 #
-# Recursos creados:
-#   - Cloud Run Service (contenedor del agente)
-#   - Service Account para Cloud Run con permisos mínimos
-#   - IAM Bindings: BigQuery, Secret Manager, GCS
-#   - GCS Bucket para persistencia de sesión Baileys
-#   - Secret Manager secrets (GEMINI_API_KEY, WA_NUMBER)
-# ─────────────────────────────────────────────────────────────────────────────
+# Responsabilidad de Terraform: SOLO infraestructura base.
+#   ✅ Habilitar APIs
+#   ✅ Service Account de runtime + IAM bindings
+#   ✅ Bucket GCS para sesión Baileys
+#   ✅ Repositorio Artifact Registry
+#   ✅ Servicio Cloud Run (primera creación / estructura)
+#
+#   ❌ NO gestiona secretos — esos viven en GitHub Secrets
+#   ❌ NO inyecta valores de env vars sensibles — eso lo hace el pipeline CI/CD
+#
+# USO:
+#   cd infra
+#   terraform init
+#   terraform apply -var="project_id=tu-project-id" -var="container_image=us-central1-docker.pkg.dev/..."
+#
+# NOTA: El pipeline de GitHub Actions (deploy.yml) es quien actualiza
+# la imagen y las variables de entorno en cada commit. Terraform gestiona
+# la estructura; el pipeline gestiona el contenido dinámico.
+# ═══════════════════════════════════════════════════════════════════════════════
 
 terraform {
   required_version = ">= 1.6"
@@ -18,12 +29,6 @@ terraform {
       version = "~> 5.0"
     }
   }
-
-  # Opcional: backend remoto para estado de Terraform en GCS
-  # backend "gcs" {
-  #   bucket = "<tu-bucket-terraform-state>"
-  #   prefix = "agente-ingenieria/state"
-  # }
 }
 
 provider "google" {
@@ -31,12 +36,11 @@ provider "google" {
   region  = var.region
 }
 
-# ─── Habilitar APIs necesarias ────────────────────────────────────────────────
+# ─── APIs ─────────────────────────────────────────────────────────────────────
 resource "google_project_service" "apis" {
   for_each = toset([
     "run.googleapis.com",
     "bigquery.googleapis.com",
-    "secretmanager.googleapis.com",
     "storage.googleapis.com",
     "artifactregistry.googleapis.com",
     "iam.googleapis.com",
@@ -46,42 +50,44 @@ resource "google_project_service" "apis" {
   disable_on_destroy = false
 }
 
-# ─── Service Account dedicada para Cloud Run ─────────────────────────────────
-resource "google_service_account" "agente_sa" {
+# ─── Service Account de runtime ───────────────────────────────────────────────
+# Esta SA la usa Cloud Run en producción para acceder a BigQuery y GCS.
+# Es distinta a la SA de deploy (github-deployer, creada manualmente).
+resource "google_service_account" "runtime_sa" {
   account_id   = "agente-ingenieria-sa"
-  display_name = "Agente Ingeniería — Cloud Run SA"
+  display_name = "Agente Ingeniería — Runtime SA"
   project      = var.project_id
 }
 
-# ─── IAM: BigQuery Data Viewer + Job User ────────────────────────────────────
-resource "google_project_iam_member" "bq_viewer" {
+resource "google_project_iam_member" "bq_data_viewer" {
   project = var.project_id
   role    = "roles/bigquery.dataViewer"
-  member  = "serviceAccount:${google_service_account.agente_sa.email}"
+  member  = "serviceAccount:${google_service_account.runtime_sa.email}"
 }
 
 resource "google_project_iam_member" "bq_job_user" {
   project = var.project_id
   role    = "roles/bigquery.jobUser"
-  member  = "serviceAccount:${google_service_account.agente_sa.email}"
+  member  = "serviceAccount:${google_service_account.runtime_sa.email}"
 }
 
-# ─── IAM: Secret Manager Accessor ────────────────────────────────────────────
-resource "google_project_iam_member" "secret_accessor" {
+resource "google_project_iam_member" "gcs_object_admin" {
   project = var.project_id
-  role    = "roles/secretmanager.secretAccessor"
-  member  = "serviceAccount:${google_service_account.agente_sa.email}"
+  role    = "roles/storage.objectAdmin"
+  member  = "serviceAccount:${google_service_account.runtime_sa.email}"
 }
 
-# ─── GCS Bucket para sesión de Baileys ───────────────────────────────────────
+# ─── Bucket GCS para sesión de Baileys ────────────────────────────────────────
 resource "google_storage_bucket" "baileys_auth" {
   name          = "${var.project_id}-baileys-auth"
   location      = var.region
   storage_class = "STANDARD"
   force_destroy = false
 
+  uniform_bucket_level_access = true
+
   versioning {
-    enabled = true  # permite recuperar sesión anterior si falla
+    enabled = true
   }
 
   lifecycle_rule {
@@ -89,52 +95,27 @@ resource "google_storage_bucket" "baileys_auth" {
     action    { type = "Delete" }
   }
 
-  uniform_bucket_level_access = true
-}
-
-# IAM: Cloud Run SA puede leer/escribir el bucket de auth
-resource "google_storage_bucket_iam_member" "baileys_auth_rw" {
-  bucket = google_storage_bucket.baileys_auth.name
-  role   = "roles/storage.objectAdmin"
-  member = "serviceAccount:${google_service_account.agente_sa.email}"
-}
-
-# ─── Secret Manager: GEMINI_API_KEY ──────────────────────────────────────────
-# El valor se inyecta desde GitHub Actions; aquí solo se crea el recurso.
-resource "google_secret_manager_secret" "gemini_api_key" {
-  secret_id = "GEMINI_API_KEY"
-  project   = var.project_id
-
-  replication {
-    auto {}
-  }
-
   depends_on = [google_project_service.apis]
 }
 
-# ─── Secret Manager: WA_NUMBER ───────────────────────────────────────────────
-resource "google_secret_manager_secret" "wa_number" {
-  secret_id = "WA_NUMBER"
-  project   = var.project_id
-
-  replication {
-    auto {}
-  }
-
-  depends_on = [google_project_service.apis]
-}
-
-# ─── Artifact Registry (opcional: si usas GAR en lugar de GCR) ───────────────
+# ─── Artifact Registry ────────────────────────────────────────────────────────
 resource "google_artifact_registry_repository" "docker_repo" {
   location      = var.region
   repository_id = "agente-ingenieria"
   format        = "DOCKER"
   project       = var.project_id
+  description   = "Imágenes Docker del Agente de Ingeniería"
 
   depends_on = [google_project_service.apis]
 }
 
-# ─── Cloud Run Service ────────────────────────────────────────────────────────
+# ─── Cloud Run ────────────────────────────────────────────────────────────────
+# Terraform crea el servicio la primera vez con placeholders de env vars.
+# El pipeline de CI/CD (deploy.yml) actualiza la imagen y las env vars
+# en cada commit — incluyendo los secretos reales desde GitHub Secrets.
+#
+# Esto evita el huevo-y-la-gallina: Terraform no necesita los secretos
+# para crear la infraestructura base.
 resource "google_cloud_run_v2_service" "agente" {
   name     = var.service_name
   location = var.region
@@ -143,79 +124,46 @@ resource "google_cloud_run_v2_service" "agente" {
   deletion_protection = false
 
   template {
-    service_account = google_service_account.agente_sa.email
+    service_account = google_service_account.runtime_sa.email
 
-    # Configuración de escalado: mínimo 1 para evitar cold start en WhatsApp
     scaling {
       min_instance_count = 1
       max_instance_count = var.max_instances
     }
 
-    # Timeout ampliado para operaciones de BigQuery largas
     timeout = "300s"
 
     containers {
       image = var.container_image
 
-      # ── Variables de entorno no sensibles ─────────────────────────────────
-      env {
-        name  = "PROJECT_ID"
-        value = var.project_id
-      }
-      env {
-        name  = "GCP_LOCATION"
-        value = var.region
-      }
-      env {
-        name  = "BQ_DATASET"
-        value = var.bq_dataset
-      }
-      env {
-        name  = "GCS_AUTH_BUCKET"
-        value = google_storage_bucket.baileys_auth.name
-      }
-      env {
-        name  = "NODE_ENV"
-        value = "production"
-      }
+      # Variables no sensibles — Terraform las gestiona directamente
+      env { name = "NODE_ENV";      value = "production" }
+      env { name = "PROJECT_ID";    value = var.project_id }
+      env { name = "GCP_LOCATION";  value = var.region }
+      env { name = "BQ_DATASET";    value = var.bq_dataset }
+      env { name = "AUTH_DIR";      value = "/tmp/baileys_auth" }
+      env { name = "GCS_AUTH_BUCKET"; value = google_storage_bucket.baileys_auth.name }
 
-      # ── Secretos desde Secret Manager ──────────────────────────────────────
-      env {
-        name = "GEMINI_API_KEY"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.gemini_api_key.secret_id
-            version = "latest"
-          }
-        }
-      }
-      env {
-        name = "WA_NUMBER"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.wa_number.secret_id
-            version = "latest"
-          }
-        }
-      }
+      # Variables sensibles — se inyectan con valores placeholder aquí.
+      # El pipeline de CI/CD las sobreescribe con los valores reales en cada deploy
+      # usando --set-env-vars con los valores de GitHub Secrets.
+      env { name = "GEMINI_API_KEY";     value = "PLACEHOLDER_REEMPLAZADO_POR_CICD" }
+      env { name = "WA_PHONE_NUMBER_ID"; value = "PLACEHOLDER_REEMPLAZADO_POR_CICD" }
 
-      # ── Recursos ───────────────────────────────────────────────────────────
       resources {
         limits = {
           cpu    = var.cpu
           memory = var.memory
         }
-        cpu_idle          = false   # CPU siempre activa (requerido para Baileys keepalive)
+        cpu_idle          = false
         startup_cpu_boost = true
       }
 
-      # ── Puertos ────────────────────────────────────────────────────────────
       ports {
         name           = "http1"
         container_port = 8080
       }
 
-      # ── Liveness probe ─────────────────────────────────────────────────────
       liveness_probe {
         http_get {
           path = "/health"
@@ -228,7 +176,6 @@ resource "google_cloud_run_v2_service" "agente" {
     }
   }
 
-  # Política de tráfico: todo al último deployment
   traffic {
     type    = "TRAFFIC_TARGET_ALLOCATION_TYPE_LATEST"
     percent = 100
@@ -236,14 +183,14 @@ resource "google_cloud_run_v2_service" "agente" {
 
   depends_on = [
     google_project_service.apis,
-    google_project_iam_member.bq_viewer,
+    google_project_iam_member.bq_data_viewer,
     google_project_iam_member.bq_job_user,
-    google_project_iam_member.secret_accessor,
+    google_project_iam_member.gcs_object_admin,
   ]
 }
 
-# ─── Permitir acceso público al endpoint HTTP (healthcheck de Cloud Run) ───────
-resource "google_cloud_run_v2_service_iam_member" "public_access" {
+# Acceso público al healthcheck de Cloud Run
+resource "google_cloud_run_v2_service_iam_member" "public_invoker" {
   project  = var.project_id
   location = var.region
   name     = google_cloud_run_v2_service.agente.name
@@ -253,16 +200,21 @@ resource "google_cloud_run_v2_service_iam_member" "public_access" {
 
 # ─── Outputs ──────────────────────────────────────────────────────────────────
 output "service_url" {
-  description = "URL pública del servicio Cloud Run"
+  description = "URL del servicio Cloud Run"
   value       = google_cloud_run_v2_service.agente.uri
 }
 
-output "service_account_email" {
-  description = "Email de la Service Account de Cloud Run"
-  value       = google_service_account.agente_sa.email
+output "runtime_sa_email" {
+  description = "Email de la Service Account de runtime"
+  value       = google_service_account.runtime_sa.email
 }
 
-output "baileys_auth_bucket" {
-  description = "Nombre del bucket GCS para sesión de Baileys"
+output "baileys_bucket_name" {
+  description = "Bucket GCS para sesión Baileys"
   value       = google_storage_bucket.baileys_auth.name
+}
+
+output "artifact_registry_repo" {
+  description = "URI del repositorio Artifact Registry"
+  value       = "${var.region}-docker.pkg.dev/${var.project_id}/agente-ingenieria"
 }
